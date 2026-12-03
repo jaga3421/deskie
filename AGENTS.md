@@ -27,6 +27,7 @@
 
 ## Follow-up
 
+- Technical debt: `wifi_portal.cpp` still combines AP/DNS lifecycle, HTTP routes, saved-network storage, and connection retry state. Split these behind small modules/interfaces before adding more provisioning features; preserve a single owner for station/AP transitions.
 - Touch-test Focus timing and glitch animation; verify a measured one-minute countdown against wall-clock time.
 - Verify Preferences screen toggles persist and alter the navigation cycle.
 - Calendar is not implemented. Research recommendation: connect Google Calendar through a small HTTPS OAuth backend and expose a minimal next-event response, keeping refresh tokens off the ESP32. A private iCal URL is easier to prototype but should be treated as a secret.
