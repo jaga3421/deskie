@@ -7,7 +7,6 @@ void wifiPortalLoop();
 void wifiPortalStartSettings();
 bool wifiPortalSettingsActive();
 bool wifiPortalAutoScroll();
-uint16_t wifiPortalEyeIdleSeconds();
 uint8_t wifiPortalFocusMinutes();
 bool wifiPortalWeatherScreenEnabled();
 bool wifiPortalForecastScreenEnabled();

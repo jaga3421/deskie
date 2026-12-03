@@ -36,6 +36,32 @@ constexpr uint8_t kForecastScreen = 3;
 constexpr uint8_t kFocusScreen = 4;
 constexpr uint8_t kSettingsScreen = 5;
 
+struct ScreenEntry {
+  const char *name;
+  void (*draw)();
+  bool (*enabled)();
+};
+
+void drawDateTime();
+void drawWeatherNow();
+void drawForecast();
+void drawFocus();
+void drawSettings();
+void drawEyesEntry() { eyeAnimationUpdate(); }
+bool screenAlwaysEnabled() { return true; }
+bool weatherScreenEnabled() { return wifiPortalWeatherScreenEnabled(); }
+bool forecastScreenEnabled() { return wifiPortalForecastScreenEnabled(); }
+bool focusScreenEnabled() { return wifiPortalFocusScreenEnabled(); }
+
+const ScreenEntry kScreenRegistry[kScreenCount] = {
+    {"eyes", drawEyesEntry, screenAlwaysEnabled},
+    {"date_time", drawDateTime, screenAlwaysEnabled},
+    {"weather_now", drawWeatherNow, weatherScreenEnabled},
+    {"forecast", drawForecast, forecastScreenEnabled},
+    {"focus", drawFocus, focusScreenEnabled},
+    {"settings", drawSettings, screenAlwaysEnabled},
+};
+
 bool displayReady = false;
 uint8_t activeScreen = kEyesScreen;
 bool waitingForInitialTimeSync = true;
@@ -301,20 +327,13 @@ void renderScreen() {
     drawWifiQr();
     return;
   }
-  switch (activeScreen) {
-    case kEyesScreen: eyeAnimationUpdate(); break;
-    case kClockScreen: drawDateTime(); break;
-    case kWeatherNowScreen: drawWeatherNow(); break;
-    case kForecastScreen: drawForecast(); break;
-    case kFocusScreen: drawFocus(); break;
-    case kSettingsScreen: drawSettings(); break;
+  if (activeScreen >= kScreenCount) {
+    activeScreen = kEyesScreen;
+    Serial.println("[screen] invalid_screen_index reset_to=eyes");
   }
-  Serial.printf("[screen] shown index=%u name=%s\n", activeScreen,
-                activeScreen == kEyesScreen ? "eyes" :
-                activeScreen == kClockScreen ? "date_time" :
-                activeScreen == kWeatherNowScreen ? "weather_now" :
-                activeScreen == kForecastScreen ? "forecast" :
-                activeScreen == kFocusScreen ? "focus" : "settings");
+  const ScreenEntry &screen = kScreenRegistry[activeScreen];
+  screen.draw();
+  Serial.printf("[screen] shown index=%u name=%s\n", activeScreen, screen.name);
 }
 
 void nextScreen() {
@@ -329,12 +348,7 @@ void nextScreen() {
   if (idleEyesMode) idleEyesMode = false;
   for (uint8_t attempt = 0; attempt < kScreenCount; ++attempt) {
     activeScreen = (activeScreen + 1) % kScreenCount;
-    const bool enabled = activeScreen == kEyesScreen || activeScreen == kClockScreen ||
-                         activeScreen == kSettingsScreen ||
-                         (activeScreen == kWeatherNowScreen && wifiPortalWeatherScreenEnabled()) ||
-                         (activeScreen == kForecastScreen && wifiPortalForecastScreenEnabled()) ||
-                         (activeScreen == kFocusScreen && wifiPortalFocusScreenEnabled());
-    if (enabled) break;
+    if (kScreenRegistry[activeScreen].enabled()) break;
   }
   settingsQrVisible = false;
   renderScreen();

@@ -8,11 +8,13 @@
 #include <WiFi.h>
 #include <WiFiClient.h>
 #include <cstring>
+#include <cstdlib>
 #include <esp_system.h>
 #include <esp_wifi.h>
 #include <time.h>
 
 #include "portal_page.h"
+#include "settings_page.h"
 
 namespace {
 
@@ -20,6 +22,7 @@ constexpr uint8_t kMaxSavedNetworks = 3;
 constexpr uint32_t kConnectionTimeoutMs = 10000;
 constexpr uint32_t kPortalShutdownGraceMs = 8000;
 constexpr uint32_t kPortalHeartbeatMs = 5000;
+constexpr uint32_t kIpLocationRetryMs = 60000;
 constexpr uint8_t kDnsPort = 53;
 constexpr char kSetupSsid[] = "Deskie";
 constexpr char kPreferencesNamespace[] = "deskie";
@@ -58,7 +61,6 @@ bool timeSyncStarted = false;
 bool settingsPortalMode = false;
 String explicitLocation;
 bool autoScroll = false;
-uint16_t eyeIdleSeconds = 600;
 bool showWeatherScreen = true;
 bool showForecastScreen = true;
 bool showFocusScreen = true;
@@ -66,7 +68,8 @@ String ipDerivedLocation;
 float ipLatitude = 0.0f;
 float ipLongitude = 0.0f;
 bool hasIpCoordinates = false;
-bool locationLookupAttempted = false;
+uint32_t lastIpLocationLookupAt = 0;
+bool stationWasConnected = false;
 
 void startSetupAccessPoint();
 void startHttpServer();
@@ -118,8 +121,10 @@ String extractJsonString(const String &json, const char *key) {
 }
 
 void lookupIpLocation() {
-  if (locationLookupAttempted || explicitLocation.length() || WiFi.status() != WL_CONNECTED) return;
-  locationLookupAttempted = true;
+  if (hasIpCoordinates || explicitLocation.length() || WiFi.status() != WL_CONNECTED) return;
+  const uint32_t now = millis();
+  if (lastIpLocationLookupAt && now - lastIpLocationLookupAt < kIpLocationRetryMs) return;
+  lastIpLocationLookupAt = now;
   WiFiClient client;
   HTTPClient http;
   http.setTimeout(4500);
@@ -202,31 +207,39 @@ void persistNetworkList() {
 }
 
 void loadPreferences() {
-  savedNetworkCount = preferences.getUChar("count", 0);
-  if (savedNetworkCount > kMaxSavedNetworks) {
+  const uint8_t storedCount = preferences.getUChar("count", 0);
+  if (storedCount > kMaxSavedNetworks) {
     Serial.printf("[store] invalid_network_count=%u; clamping_to=%u\n",
-                  savedNetworkCount, kMaxSavedNetworks);
-    savedNetworkCount = kMaxSavedNetworks;
+                  storedCount, kMaxSavedNetworks);
   }
-
-  for (uint8_t i = 0; i < savedNetworkCount; ++i) {
+  savedNetworkCount = 0;
+  for (uint8_t i = 0; i < min<uint8_t>(storedCount, kMaxSavedNetworks); ++i) {
     const String ssidKey = String("ssid") + i;
     const String passwordKey = String("pass") + i;
-    savedNetworks[i].ssid = preferences.getString(ssidKey.c_str(), "");
-    savedNetworks[i].password = preferences.getString(passwordKey.c_str(), "");
-    if (savedNetworks[i].ssid.isEmpty()) {
-      Serial.printf("[store] skipped_empty_ssid slot=%u\n", i);
-      savedNetworks[i] = SavedNetwork();
+    String ssid = preferences.getString(ssidKey.c_str(), "");
+    String password = preferences.getString(passwordKey.c_str(), "");
+    if (ssid.isEmpty() || ssid.length() > 32 || password.length() > 64) {
+      Serial.printf("[store] skipped_invalid_network slot=%u ssid_length=%u password_length=%u\n",
+                    i, static_cast<unsigned>(ssid.length()), static_cast<unsigned>(password.length()));
+      continue;
     }
+    bool duplicate = false;
+    for (uint8_t j = 0; j < savedNetworkCount; ++j) duplicate |= savedNetworks[j].ssid == ssid;
+    if (duplicate) {
+      Serial.printf("[store] skipped_duplicate_ssid slot=%u\n", i);
+      continue;
+    }
+    savedNetworks[savedNetworkCount].ssid = ssid;
+    savedNetworks[savedNetworkCount].password = password;
+    ++savedNetworkCount;
   }
+  if (savedNetworkCount != storedCount) persistNetworkList();
 
   autoConnect = preferences.getBool("auto", true);
   focusMinutes = preferences.getUChar("focus", 25);
   breakMinutes = preferences.getUChar("break", 5);
   explicitLocation = preferences.getString("location", "");
   autoScroll = preferences.getBool("scroll", false);
-  eyeIdleSeconds = 600;
-  preferences.putUShort("eyeIdle", eyeIdleSeconds);
   showWeatherScreen = preferences.getBool("screenWeather", true);
   showForecastScreen = preferences.getBool("screenForecast", true);
   showFocusScreen = preferences.getBool("screenFocus", true);
@@ -287,10 +300,9 @@ void startConnectionAttempt(uint8_t index) {
     connectionAttemptActive = false;
     lastConnectionError = "No saved network connected";
     Serial.println("[wifi] all_saved_network_attempts_failed; starting_setup_portal");
-    if (!setupApActive) {
-      startSetupAccessPoint();
-      if (setupApActive) startHttpServer();
-    }
+    settingsPortalMode = false;
+    if (!setupApActive) startSetupAccessPoint();
+    if (setupApActive && !serverStarted) startHttpServer();
     return;
   }
 
@@ -497,8 +509,6 @@ void handleGetSettings() {
   response += ",\"breakMinutes\":" + String(breakMinutes);
   response += ",\"location\":\"" + jsonEscape(explicitLocation) + "\"";
   response += ",\"autoScroll\":" + String(autoScroll ? "true" : "false");
-  response += ",\"eyeIdleSeconds\":" + String(eyeIdleSeconds) + "}";
-  response.remove(response.length() - 1);
   response += ",\"showWeather\":" + String(showWeatherScreen ? "true" : "false");
   response += ",\"showForecast\":" + String(showForecastScreen ? "true" : "false");
   response += ",\"showFocus\":" + String(showFocusScreen ? "true" : "false") + "}";
@@ -506,50 +516,74 @@ void handleGetSettings() {
 }
 
 void handleSaveSettings() {
-  if (server.hasArg("autoConnect")) {
-    autoConnect = server.arg("autoConnect") == "1";
+  bool nextAutoConnect = autoConnect;
+  uint8_t nextFocusMinutes = focusMinutes;
+  uint8_t nextBreakMinutes = breakMinutes;
+  String nextLocation = explicitLocation;
+  bool nextAutoScroll = autoScroll;
+  bool nextShowWeather = showWeatherScreen;
+  bool nextShowForecast = showForecastScreen;
+  bool nextShowFocus = showFocusScreen;
+  auto parseBool = [](const char *key, bool &target) -> bool {
+    if (!server.hasArg(key)) return true;
+    const String value = server.arg(key);
+    if (value != "0" && value != "1") return false;
+    target = value == "1";
+    return true;
+  };
+  auto parseMinutes = [](const char *key, int &target) -> bool {
+    if (!server.hasArg(key)) return true;
+    const String text = server.arg(key);
+    if (text.isEmpty()) return false;
+    char *end = nullptr;
+    const long value = strtol(text.c_str(), &end, 10);
+    if (end == text.c_str() || *end != '\0' || value < 1 || value > 120) return false;
+    target = static_cast<int>(value);
+    return true;
+  };
+  int parsedFocusMinutes = nextFocusMinutes;
+  int parsedBreakMinutes = nextBreakMinutes;
+  if (!parseBool("autoConnect", nextAutoConnect) || !parseBool("autoScroll", nextAutoScroll) ||
+      !parseBool("showWeather", nextShowWeather) || !parseBool("showForecast", nextShowForecast) ||
+      !parseBool("showFocus", nextShowFocus) ||
+      !parseMinutes("focusMinutes", parsedFocusMinutes) ||
+      !parseMinutes("breakMinutes", parsedBreakMinutes)) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"Invalid setting value.\"}");
+    return;
   }
-  if (server.hasArg("focusMinutes")) {
-    const int value = server.arg("focusMinutes").toInt();
-    if (value < 1 || value > 120) {
-      server.send(400, "application/json", "{\"ok\":false,\"error\":\"Focus duration must be 1 to 120 minutes.\"}");
-      return;
-    }
-    focusMinutes = static_cast<uint8_t>(value);
+  if (parsedBreakMinutes > 60) {
+    server.send(400, "application/json", "{\"ok\":false,\"error\":\"Break duration must be 1 to 60 minutes.\"}");
+    return;
   }
-  if (server.hasArg("breakMinutes")) {
-    const int value = server.arg("breakMinutes").toInt();
-    if (value < 1 || value > 60) {
-      server.send(400, "application/json", "{\"ok\":false,\"error\":\"Break duration must be 1 to 60 minutes.\"}");
-      return;
-    }
-    breakMinutes = static_cast<uint8_t>(value);
-  }
+  nextFocusMinutes = static_cast<uint8_t>(parsedFocusMinutes);
+  nextBreakMinutes = static_cast<uint8_t>(parsedBreakMinutes);
   if (server.hasArg("location")) {
-    explicitLocation = server.arg("location").substring(0, 64);
-    explicitLocation.trim();
+    nextLocation = server.arg("location").substring(0, 64);
+    nextLocation.trim();
   }
-  if (server.hasArg("autoScroll")) autoScroll = server.arg("autoScroll") == "1";
-  if (server.hasArg("showWeather")) showWeatherScreen = server.arg("showWeather") == "1";
-  if (server.hasArg("showForecast")) showForecastScreen = server.arg("showForecast") == "1";
-  if (server.hasArg("showFocus")) showFocusScreen = server.arg("showFocus") == "1";
-  eyeIdleSeconds = 600;
+  autoConnect = nextAutoConnect;
+  focusMinutes = nextFocusMinutes;
+  breakMinutes = nextBreakMinutes;
+  explicitLocation = nextLocation;
+  autoScroll = nextAutoScroll;
+  showWeatherScreen = nextShowWeather;
+  showForecastScreen = nextShowForecast;
+  showFocusScreen = nextShowFocus;
 
   preferences.putBool("auto", autoConnect);
   preferences.putUChar("focus", focusMinutes);
   preferences.putUChar("break", breakMinutes);
   preferences.putString("location", explicitLocation);
   preferences.putBool("scroll", autoScroll);
-  preferences.putUShort("eyeIdle", eyeIdleSeconds);
   preferences.putBool("screenWeather", showWeatherScreen);
   preferences.putBool("screenForecast", showForecastScreen);
   preferences.putBool("screenFocus", showFocusScreen);
-  Serial.printf("[settings] saved screens=weather:%s,forecast:%s,focus:%s auto_connect=%s focus_min=%u break_min=%u location=%s auto_scroll=%s eye_idle_s=%u\n",
+  Serial.printf("[settings] saved screens=weather:%s,forecast:%s,focus:%s auto_connect=%s focus_min=%u break_min=%u location=%s auto_scroll=%s\n",
                 showWeatherScreen ? "on" : "off", showForecastScreen ? "on" : "off",
                 showFocusScreen ? "on" : "off",
                 autoConnect ? "true" : "false", focusMinutes, breakMinutes,
                 explicitLocation.isEmpty() ? "ip_fallback" : explicitLocation.c_str(),
-                autoScroll ? "true" : "false", eyeIdleSeconds);
+                autoScroll ? "true" : "false");
   server.send(200, "application/json", "{\"ok\":true}");
 }
 
@@ -596,26 +630,8 @@ void startHttpServer() {
 }
 
 void sendSettingsPage() {
-  static const char page[] PROGMEM = R"PAGE(<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#f2fbf8"><title>Deskie · Preferences</title>
-<style>
-:root{--ink:#163d38;--muted:#63817b;--aqua:#168f80;--mint:#e1f6f0;--line:#e3efeb;--paper:#fff;--bg:#f2faf8;--danger:#a34545}*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",sans-serif}.wrap{max-width:700px;margin:auto;padding:20px 16px 44px}.brand{display:flex;align-items:center;justify-content:space-between;margin:2px 2px 22px}.logo{display:flex;align-items:center;gap:11px}.bot{width:42px;height:42px;border-radius:14px;background:linear-gradient(145deg,#a7f0df,#45c6ad);display:grid;place-items:center;color:#07584f;box-shadow:0 7px 16px #45c6ad44}.bot svg{width:25px;height:25px}.word{font-weight:800;font-size:20px;letter-spacing:-.5px}.word small{font-size:13px;font-weight:300;color:var(--muted)}.github{display:grid;place-items:center;width:42px;height:42px;border-radius:14px;border:1px solid var(--line);background:#fff;color:var(--ink)}.github svg{width:21px;height:21px;fill:currentColor}.eyebrow{color:var(--aqua);font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:1.3px}.hero{padding:23px 24px;border-radius:22px;background:linear-gradient(125deg,#dff7f0,#f8fffc 72%);margin-bottom:16px}.hero h1{font-size:25px;line-height:1.15;letter-spacing:-.7px;margin:7px 0}.hero p{margin:0;color:var(--muted)}section{background:var(--paper);border:1px solid var(--line);border-radius:18px;padding:20px;margin:14px 0;box-shadow:0 5px 20px #174a3c08}.section-head{margin-bottom:13px}.section-head h2{font-size:16px;margin:0;letter-spacing:-.2px}.section-head p{font-size:13px;color:var(--muted);margin:3px 0 0}.screen-row{display:flex;align-items:center;gap:12px;padding:12px 0;border-top:1px solid var(--line)}.screen-row:first-of-type{border-top:0}.screen-icon{width:38px;height:38px;background:#ecf8f4;border-radius:12px;display:grid;place-items:center;color:var(--aqua);font-size:17px;flex:none}.screen-copy{flex:1;min-width:0}.screen-copy strong{display:block;font-size:14px}.screen-copy span{display:block;color:var(--muted);font-size:12px;margin-top:1px}.switch{appearance:none;width:44px;height:26px;border-radius:99px;background:#d9e7e3;position:relative;cursor:pointer;transition:.2s;flex:none;margin:0}.switch:before{content:"";position:absolute;width:20px;height:20px;left:3px;top:3px;background:white;border-radius:50%;box-shadow:0 1px 3px #0002;transition:.2s}.switch:checked{background:var(--aqua)}.switch:checked:before{transform:translateX(18px)}.switch:disabled{opacity:.65;cursor:not-allowed}.fixed{font-size:10px;font-weight:750;letter-spacing:.3px;background:#e7f5f1;color:#477c71;border-radius:99px;padding:5px 9px}.fields{display:grid;grid-template-columns:1fr 1fr;gap:13px}.field{display:block;font-weight:650;font-size:13px}.field.full{grid-column:1/-1}.field input[type=text],.field input[type=number]{display:block;width:100%;margin-top:6px;padding:12px 13px;border:1px solid #d8e8e3;border-radius:12px;background:#fff;color:var(--ink);font:inherit;outline:0}.field input:focus{border-color:#51b7a5;box-shadow:0 0 0 3px #168f8019}.help{display:block;color:var(--muted);font-size:12px;font-weight:400;margin-top:5px}.checkrow{display:flex;align-items:center;gap:10px;padding:13px 0;color:var(--ink);font-size:14px}.checkrow input{accent-color:var(--aqua);width:18px;height:18px}.actions{display:flex;gap:10px;align-items:center;margin:16px 0}.primary,.danger{border:0;border-radius:12px;padding:12px 17px;font:700 14px/1.2 ui-sans-serif,system-ui,sans-serif;cursor:pointer}.primary{background:var(--aqua);color:#fff;box-shadow:0 4px 12px #168f8029}.danger{background:#fff1f0;color:var(--danger);border:1px solid #f0d7d5;padding:9px 12px}.status{font-size:13px;color:var(--aqua);min-height:20px}.net{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}.net strong{font-size:14px;overflow-wrap:anywhere}.empty{color:var(--muted);font-size:13px;padding:12px 0}.danger-wide{margin-top:12px}.foot{text-align:center;color:#829a94;font-size:12px;margin-top:22px}@media(max-width:480px){.wrap{padding:13px 12px 32px}.hero{padding:20px}.fields{grid-template-columns:1fr}.field.full{grid-column:auto}section{padding:17px}.word{font-size:19px}}
-</style></head><body><div class="wrap"><header class="brand"><div class="logo"><div class="bot" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 5V2.5M12 2.5h8M6 13v9a5 5 0 0 0 5 5h10a5 5 0 0 0 5-5v-9a5 5 0 0 0-5-5H11a5 5 0 0 0-5 5Z"/><path d="M2.5 15v5M29.5 15v5M12 16h.01M20 16h.01M12 22c2.3 1.8 5.7 1.8 8 0"/></svg></div><div class="word">Deskie <small>by JJ</small></div></div><a class="github" href="https://github.com/jaga3421/deskie" target="_blank" rel="noopener noreferrer" aria-label="Deskie on GitHub"><svg viewBox="0 0 24 24"><path d="M12 .297a12 12 0 0 0-3.797 23.4c.6.113.82-.258.82-.577v-2.234c-3.338.726-4.043-1.416-4.043-1.416-.546-1.387-1.333-1.756-1.333-1.756-1.09-.745.083-.73.083-.73 1.205.085 1.84 1.237 1.84 1.237 1.07 1.834 2.807 1.304 3.492.997.108-.775.418-1.305.762-1.605-2.665-.304-5.467-1.334-5.467-5.93 0-1.31.468-2.38 1.236-3.22-.124-.303-.536-1.524.117-3.176 0 0 1.008-.322 3.3 1.23a11.5 11.5 0 0 1 6.004 0c2.29-1.552 3.297-1.23 3.297-1.23.655 1.652.243 2.873.12 3.176.77.84 1.233 1.91 1.233 3.22 0 4.61-2.807 5.623-5.48 5.92.43.37.814 1.102.814 2.222v3.295c0 .32.216.694.825.576A12.002 12.002 0 0 0 12 .297Z"/></svg></a></header>
-<div class="hero"><div class="eyebrow">A little more yours</div><h1>Set up your desk companion</h1><p>Choose the screens and habits that fit your day.</p></div>
-<section><div class="section-head"><h2>Your screens</h2><p>Pick what Deskie shows as you cycle through.</p></div>
-<div class="screen-row"><div class="screen-icon">◷</div><div class="screen-copy"><strong>Date &amp; time</strong><span>Always available</span></div><input class="switch" type="checkbox" checked disabled aria-label="Date and time always enabled"></div>
-<div class="screen-row"><div class="screen-icon">◉</div><div class="screen-copy"><strong>Deskie eyes</strong><span>Always available</span></div><input class="switch" type="checkbox" checked disabled aria-label="Deskie eyes always enabled"></div>
-<label class="screen-row"><div class="screen-icon">☀</div><div class="screen-copy"><strong>Weather now</strong><span>Current conditions for your place</span></div><input id="showWeather" class="switch" type="checkbox" aria-label="Show weather now"></label>
-<label class="screen-row"><div class="screen-icon">▤</div><div class="screen-copy"><strong>Forecast</strong><span>A quick look at what’s ahead</span></div><input id="showForecast" class="switch" type="checkbox" aria-label="Show forecast"></label>
-<label class="screen-row"><div class="screen-icon">◎</div><div class="screen-copy"><strong>Focus</strong><span>A calm timer for focused work</span></div><input id="showFocus" class="switch" type="checkbox" aria-label="Show Focus timer"></label></section>
-<section><div class="section-head"><h2>Daily rhythm</h2><p>Keep the timer aligned with your routine.</p></div><div class="fields"><label class="field">Focus session <input id="focus" type="number" min="1" max="120" inputmode="numeric"><span class="help">Minutes · 1 to 120</span></label><label class="field">Short break <input id="break" type="number" min="1" max="60" inputmode="numeric"><span class="help">Minutes · 1 to 60</span></label></div><label class="checkrow"><input id="auto" type="checkbox"> Reconnect to saved Wi-Fi on startup</label><label class="checkrow"><input id="scroll" type="checkbox"> Cycle through enabled screens automatically</label><p class="help">Deskie eyes appear after 10 minutes without a touch.</p></section>
-<section><div class="section-head"><h2>Weather location</h2><p>Set a city for local conditions and forecast.</p></div><label class="field">City or place<input id="location" type="text" maxlength="64" placeholder="e.g. Chennai"><span class="help">Leave blank to estimate from your internet connection.</span></label><p class="help">Weather data credit: <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">Open-Meteo</a> · <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC BY 4.0</a></p></section>
-<section><div class="section-head"><h2>Saved Wi-Fi</h2><p>Deskie tries your saved networks when it starts.</p></div><div id="nets" class="empty">Loading networks…</div><button class="danger danger-wide" onclick="clearAll()">Clear all saved networks</button></section>
-<div class="actions"><button class="primary" onclick="save()">Save preferences</button><span id="msg" class="status" role="status" aria-live="polite"></span></div><div class="foot">Made for your desk · Deskie by JJ</div></div>
-<script>const $=id=>document.getElementById(id);let networks=[];async function load(){try{const s=await(await fetch('/api/settings')).json();$('focus').value=s.focusMinutes;$('break').value=s.breakMinutes;$('location').value=s.location||'';$('auto').checked=s.autoConnect;$('scroll').checked=s.autoScroll;$('showWeather').checked=s.showWeather;$('showForecast').checked=s.showForecast;$('showFocus').checked=s.showFocus;const n=await(await fetch('/api/saved')).json();networks=n.networks||[];renderNetworks()}catch(e){$('msg').textContent='Could not load preferences. Refresh to try again.'}}function renderNetworks(){const root=$('nets');root.replaceChildren();if(!networks.length){root.textContent='No saved networks yet.';root.className='empty';return}root.className='';networks.forEach((v,i)=>{const row=document.createElement('div');row.className='net';const name=document.createElement('strong');name.textContent=v.ssid;const b=document.createElement('button');b.className='danger';b.textContent='Remove';b.onclick=()=>removeNet(i);row.append(name,b);root.append(row)})}async function save(){const b=new URLSearchParams({autoConnect:$('auto').checked?'1':'0',focusMinutes:$('focus').value,breakMinutes:$('break').value,location:$('location').value,autoScroll:$('scroll').checked?'1':'0',showWeather:$('showWeather').checked?'1':'0',showForecast:$('showForecast').checked?'1':'0',showFocus:$('showFocus').checked?'1':'0'});try{const r=await fetch('/api/settings',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b});const d=await r.json();$('msg').textContent=d.ok?'Saved. Your screen choices are ready.':(d.error||'Could not save. Check the values and try again.')}catch(e){$('msg').textContent='Could not reach Deskie. Stay on its Wi-Fi and try again.'}}async function removeNet(i){const b=new URLSearchParams({ssid:networks[i].ssid});const r=await fetch('/api/forget-one',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:b});if(r.ok){networks.splice(i,1);renderNetworks();$('msg').textContent='Network removed.'}else $('msg').textContent='Could not remove that network.'}async function clearAll(){if(!confirm('Clear every saved Wi-Fi network? Deskie will restart.'))return;const r=await fetch('/api/forget',{method:'POST'});if(r.ok){networks=[];renderNetworks();$('msg').textContent='Networks cleared. Deskie is restarting.'}else $('msg').textContent='Could not clear networks.'}load()</script></body></html>)PAGE";
-  server.send_P(200, "text/html", page);
+  server.send_P(200, "text/html", kSettingsPage);
 }
-
 void startSetupAccessPoint() {
   setupPassword = makeSetupPassword();
   WiFi.onEvent([](WiFiEvent_t event, WiFiEventInfo_t info) {
@@ -769,7 +785,25 @@ void wifiPortalLoop() {
     ESP.restart();
   }
   handleConnectionAttempt();
-  if (WiFi.status() == WL_CONNECTED) lookupIpLocation();
+  const bool stationConnected = WiFi.status() == WL_CONNECTED;
+  if (stationConnected) {
+    stationWasConnected = true;
+    lookupIpLocation();
+  } else if (stationWasConnected) {
+    stationWasConnected = false;
+    portalShutdownPending = false;
+    settingsPortalMode = false;
+    lastConnectionError = "Wi-Fi disconnected; reconnecting";
+    Serial.printf("[wifi] station_lost auto_connect=%s saved=%u attempt_active=%s\n",
+                  autoConnect ? "true" : "false", savedNetworkCount,
+                  connectionAttemptActive ? "yes" : "no");
+    if (autoConnect && savedNetworkCount && !connectionAttemptActive) {
+      beginConnectionSequence();
+    } else if (!connectionAttemptActive) {
+      if (!setupApActive) startSetupAccessPoint();
+      if (setupApActive && !serverStarted) startHttpServer();
+    }
+  }
 
   const uint32_t now = millis();
   if (portalShutdownPending && WiFi.status() != WL_CONNECTED) {
@@ -873,7 +907,6 @@ bool wifiPortalTimeReady() {
 
 bool wifiPortalSettingsActive() { return settingsPortalMode && setupApActive && serverStarted; }
 bool wifiPortalAutoScroll() { return autoScroll; }
-uint16_t wifiPortalEyeIdleSeconds() { return eyeIdleSeconds; }
 uint8_t wifiPortalFocusMinutes() { return focusMinutes; }
 bool wifiPortalWeatherScreenEnabled() { return showWeatherScreen; }
 bool wifiPortalForecastScreenEnabled() { return showForecastScreen; }

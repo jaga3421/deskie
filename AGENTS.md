@@ -16,11 +16,13 @@
 - The responsive white/aqua Preferences portal controls optional Weather, Forecast, and Focus screens, timer durations, location, auto-scroll, auto-connect, and saved Wi-Fi. Date/time and Eyes are always on. It can remove individual saved networks or clear all.
 - Wi-Fi tries saved networks first. If none connect, the local setup AP and server start; from Settings, pad 4 opens the same preferences portal. The AP is `Deskie` at `192.168.4.1`; retain the C3's 8.5 dBm TX-power setting.
 - Weather is sourced from Open-Meteo. The OLED omits provider labels; Preferences contains the attribution link required for the CC BY 4.0 data license. If no manual city is set, approximate IP geolocation is used.
+- Screen drawing is selected through a small registry in `main.cpp`. Weather, eyes, Wi-Fi provisioning, and the Preferences page have separate source modules; keep future screens or portal UI out of unrelated service code.
 
 ## Latest internal QA and flash
 
 - Rendered 128×64 Clock, Weather, Forecast, and Focus previews using the actual Adafruit GFX font bitmaps, built-in 5×7 font, and firmware icon bitmaps. Lit-pixel bounds stayed inside the panel: Clock x3–126/y17–61, Weather x0–110/y0–52, Forecast x0–100/y0–52, Focus x30–96/y2–59.
-- The latest build and upload completed with hash verification. Serial confirmed station connection, NTP sync, and a successful weather response. Focus countdown and start animation still need a hands-on timing check on the physical device.
+- Review fixes: station loss now retries saved networks and brings setup back if recovery fails; malformed/duplicate stored Wi-Fi records are compacted; IP location lookup retries after provider failure; changing the manual location clears old weather before fetching the new place; settings validate all values before applying them; forecasts request two days and map snow/freezing WMO codes correctly. The unused eye-idle NVS write was removed, and Preferences HTML now lives in `settings_page.h`.
+- The latest build and upload completed with hash verification. Serial showed the station connected and the clock advancing from Eyes after NTP sync; the preceding live boot also confirmed a successful weather response. Focus countdown and start animation still need a hands-on timing check on the physical device.
 - The Preferences page and saved screen-toggle behavior still need a phone/browser interaction check.
 
 ## Follow-up
