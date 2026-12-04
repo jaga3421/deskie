@@ -8,6 +8,7 @@
 namespace {
 void drawEyes(ScreenContext) { eyeAnimationUpdate(); }
 bool alwaysEnabled() { return true; }
+bool indoorEnabled() { return true; }
 bool weatherEnabled() { return wifiPortalWeatherScreenEnabled(); }
 bool forecastEnabled() { return wifiPortalForecastScreenEnabled(); }
 bool focusEnabled() { return wifiPortalFocusScreenEnabled(); }
@@ -15,6 +16,7 @@ bool focusEnabled() { return wifiPortalFocusScreenEnabled(); }
 const ScreenEntry kScreens[] = {
     {"eyes", drawEyes, alwaysEnabled, 0},
     {"date_time", drawDateTime, alwaysEnabled, 1000},
+    {"indoor", drawIndoor, indoorEnabled, 60000},
     {"weather_now", drawWeatherNow, weatherEnabled, 60000},
     {"forecast", drawForecast, forecastEnabled, 60000},
     {"focus", drawFocus, focusEnabled, 0},

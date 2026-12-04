@@ -8,6 +8,7 @@
 #include "screens/screen_runtime.h"
 #include "screens/focus_screen.h"
 #include "eye_animation.h"
+#include "indoor_sensor_service.h"
 #include "weather_service.h"
 #include "wifi_portal.h"
 
@@ -241,6 +242,7 @@ void setup() {
   pinMode(kActionPin, INPUT_PULLDOWN);
   Wire.begin(kSdaPin, kSclPin);
   Wire.setClock(100000);
+  indoorSensorBegin();
   displayReady = display.begin(SSD1306_SWITCHCAPVCC, 0x3C);
   Serial.printf("[oled] init_%s\n", displayReady ? "ok" : "failed");
   if (displayReady) eyeAnimationBegin();
@@ -258,6 +260,7 @@ void setup() {
 void loop() {
   wifiPortalLoop();
   weatherServiceLoop();
+  indoorSensorLoop();
   const uint32_t now = millis();
   static bool previousConnected = false;
   static bool previousSetupAp = false;

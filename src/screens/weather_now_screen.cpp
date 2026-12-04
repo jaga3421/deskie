@@ -8,10 +8,12 @@ void drawWeatherNow(ScreenContext context) {
   display.clearDisplay();
   display.setTextColor(SSD1306_WHITE);
   display.setTextSize(1);
-  String location = weatherServiceLocation();
-  if (location.length() > 21) location = location.substring(0, 21);
   display.setCursor(0, 0);
-  display.println(location);
+  display.print("OUTDOOR");
+  String location = weatherServiceLocation();
+  if (location.length() > 12) location = location.substring(0, 12);
+  display.setCursor(52, 0);
+  display.print(location);
 
   if (!weatherServiceReady()) {
     display.drawBitmap(1, 28, ICON_CLOUD_SUN, ICON_CLOUD_SUN_WIDTH,

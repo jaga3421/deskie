@@ -9,3 +9,5 @@ PlatformIO automatically compiles every `.cpp` file under `src/`, including this
 5. Run `pio run`; the registry's compile-time assertion verifies that every screen ID has an entry.
 
 `main.cpp` owns navigation, touch input, and application lifecycle. Screen modules own their drawing. Shared OLED size and state are passed through `ScreenContext` in `screen_runtime.h`.
+
+Sensor polling belongs in a service module such as `indoor_sensor_service.cpp`; screens should only read its latest values. The BME280 uses the same I²C bus as the OLED and is sampled every five minutes.
