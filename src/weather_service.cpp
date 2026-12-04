@@ -20,6 +20,7 @@ float longitude = 0;
 int currentTemperatureC = 0;
 int currentHumidityPercent = 0;
 int currentWeatherCode = 0;
+bool currentIsDay = false;
 String locationName;
 String geocodedManualName;
 String configuredManualLocation;
@@ -117,7 +118,7 @@ bool fetchWeather() {
   char url[440];
   snprintf(url, sizeof(url),
            "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f"
-           "&current=temperature_2m,relative_humidity_2m,weather_code"
+           "&current=temperature_2m,relative_humidity_2m,weather_code,is_day"
            "&hourly=temperature_2m,precipitation_probability,weather_code"
            "&forecast_days=2&timezone=auto",
            latitude, longitude);
@@ -141,6 +142,7 @@ bool fetchWeather() {
       currentTemperatureC = lroundf(current["temperature_2m"].as<float>());
       currentHumidityPercent = current["relative_humidity_2m"].as<int>();
       currentWeatherCode = current["weather_code"] | 0;
+      currentIsDay = (current["is_day"] | 0) != 0;
       forecastCount = 0;
       JsonArray times = doc["hourly"]["time"].as<JsonArray>();
       JsonArray temps = doc["hourly"]["temperature_2m"].as<JsonArray>();
@@ -164,9 +166,10 @@ bool fetchWeather() {
       success = true;
       hasWeather = true;
       lastWeatherSuccessAt = millis();
-      Serial.printf("[weather] fetch_success location=\"%s\" temp_c=%d humidity_pct=%d condition=%s forecast_hours=%u\n",
+      Serial.printf("[weather] fetch_success location=\"%s\" temp_c=%d humidity_pct=%d condition=%s daylight=%s forecast_hours=%u\n",
                     locationName.c_str(), currentTemperatureC, currentHumidityPercent,
-                    weatherCodeDescription(currentWeatherCode).c_str(), forecastCount);
+                    weatherCodeDescription(currentWeatherCode).c_str(),
+                    currentIsDay ? "day" : "night", forecastCount);
     } else {
       Serial.printf("[weather] fetch_failed reason=json error=%s\n", error.c_str());
     }
@@ -216,6 +219,7 @@ void weatherServiceLoop() {
 }
 
 bool weatherServiceReady() { return hasWeather; }
+bool weatherServiceIsDay() { return currentIsDay; }
 String weatherServiceLocation() {
   const String manual = wifiPortalManualLocation();
   String location = (!manual.isEmpty() && manual != geocodedManualName)

@@ -16,18 +16,22 @@ namespace wifi_portal_internal {
 constexpr uint8_t kDnsPort = 53;
 
 void stopSetupPortal() {
-  if (serverStarted) {
+  const bool keepSettingsServer = settingsPortalMode && WiFi.status() == WL_CONNECTED;
+  if (serverStarted && !keepSettingsServer) {
     server.stop();
     serverStarted = false;
     Serial.println("[http] server_stopped station_connected=true");
+  } else if (keepSettingsServer) {
+    Serial.println("[http] server_kept mode=station_settings");
   }
   dnsServer.stop();
   const bool apStopped = WiFi.softAPdisconnect(true);
   setupApActive = false;
   portalShutdownPending = false;
   const bool modeReady = WiFi.mode(WIFI_STA);
-  Serial.printf("[portal] stopped result=%s wifi_mode_sta=%s reason=station_connected\n",
-                apStopped ? "ok" : "failed", modeReady ? "ok" : "failed");
+  Serial.printf("[portal] stopped result=%s wifi_mode_sta=%s reason=station_connected http_kept=%s\n",
+                apStopped ? "ok" : "failed", modeReady ? "ok" : "failed",
+                keepSettingsServer ? "true" : "false");
 }
 
 

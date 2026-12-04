@@ -17,9 +17,9 @@ void drawIndoor(ScreenContext context) {
     display.setCursor(24, 24);
     display.println("Waiting for");
     display.setCursor(24, 36);
-    display.println("BME280 sensor");
+    display.println("DHT11 sensor");
     display.setCursor(24, 50);
-    display.println("Pads 3.3, G, 5, 6");
+    display.println("Pads 3.3, G, 7");
     display.display();
     return;
   }

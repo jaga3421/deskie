@@ -12,6 +12,7 @@ struct WeatherForecastHour {
 void weatherServiceBegin();
 void weatherServiceLoop();
 bool weatherServiceReady();
+bool weatherServiceIsDay();
 String weatherServiceLocation();
 String weatherServiceDescription();
 int weatherServiceTemperatureC();

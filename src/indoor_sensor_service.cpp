@@ -1,72 +1,61 @@
 #include "indoor_sensor_service.h"
 
-#include <Adafruit_BME280.h>
 #include <Arduino.h>
-#include <Wire.h>
+#include <DHT.h>
 #include <math.h>
 
 namespace {
 constexpr uint32_t kSampleIntervalMs = 5UL * 60UL * 1000UL;
-constexpr uint8_t kBme280Addresses[] = {0x76, 0x77};
+constexpr uint32_t kRetryIntervalMs = 10UL * 1000UL;
+constexpr uint8_t kDataPad = 7;
 
-Adafruit_BME280 sensor;
-bool sensorFound = false;
+DHT sensor(kDataPad, DHT11);
 bool hasReading = false;
 float temperatureC = 0.0f;
 float humidityPercent = 0.0f;
 uint32_t lastSampleAt = 0;
 
-bool findSensor() {
-  for (const uint8_t address : kBme280Addresses) {
-    if (sensor.begin(address, &Wire)) {
-      sensor.setSampling(Adafruit_BME280::MODE_FORCED,
-                         Adafruit_BME280::SAMPLING_X1,   // temperature
-                         Adafruit_BME280::SAMPLING_NONE, // pressure is not displayed
-                         Adafruit_BME280::SAMPLING_X1,   // humidity
-                         Adafruit_BME280::FILTER_OFF);
-      sensorFound = true;
-      Serial.printf("[indoor] bme280_found address=0x%02X sample_interval_ms=%lu\n",
-                    address, static_cast<unsigned long>(kSampleIntervalMs));
-      return true;
-    }
-  }
-  sensorFound = false;
-  Serial.println("[indoor] bme280_not_found addresses=0x76,0x77 retry_interval_ms=300000");
-  return false;
-}
-
-void sampleSensor() {
-  if (!sensor.takeForcedMeasurement()) {
-    Serial.println("[indoor] sample_failed reason=forced_measurement_timeout");
-    return;
-  }
-  const float nextTemperatureC = sensor.readTemperature();
+bool sampleSensor() {
   const float nextHumidityPercent = sensor.readHumidity();
+  const float nextTemperatureC = sensor.readTemperature();
   if (!isfinite(nextTemperatureC) || !isfinite(nextHumidityPercent) ||
-      nextHumidityPercent < 0.0f || nextHumidityPercent > 100.0f) {
-    Serial.printf("[indoor] sample_failed reason=invalid_values temp_c=%.2f humidity_pct=%.2f\n",
-                  nextTemperatureC, nextHumidityPercent);
-    return;
+      nextTemperatureC < 0.0f || nextTemperatureC > 50.0f ||
+      nextHumidityPercent < 0.0f || nextHumidityPercent > 100.0f ||
+      (nextTemperatureC == 0.0f && nextHumidityPercent == 0.0f)) {
+    const char *reason = isfinite(nextTemperatureC) && isfinite(nextHumidityPercent) &&
+                                 nextTemperatureC == 0.0f && nextHumidityPercent == 0.0f
+                             ? "all_zero_sensor_payload"
+                             : "invalid_or_out_of_range_reading";
+    Serial.printf("[indoor] dht11_sample_failed reason=%s temp_c=%.2f humidity_pct=%.2f data_pad=%u retry_ms=%lu check_sensor_3v3_gnd_data_pad7_and_pullup\n",
+                  reason,
+                  nextTemperatureC, nextHumidityPercent, kDataPad,
+                  static_cast<unsigned long>(kRetryIntervalMs));
+    return false;
   }
   temperatureC = nextTemperatureC;
   humidityPercent = nextHumidityPercent;
   hasReading = true;
-  Serial.printf("[indoor] sample_ok temp_c=%.1f humidity_pct=%.1f next_sample_ms=%lu\n",
-                temperatureC, humidityPercent, static_cast<unsigned long>(kSampleIntervalMs));
+  Serial.printf("[indoor] dht11_sample_ok temp_c=%.1f humidity_pct=%.1f data_pad=%u next_sample_ms=%lu\n",
+                temperatureC, humidityPercent, kDataPad,
+                static_cast<unsigned long>(kSampleIntervalMs));
+  return true;
 }
 }  // namespace
 
 void indoorSensorBegin() {
   lastSampleAt = millis();
-  Serial.println("[indoor] service_start bus=i2c shared_with_oled=true");
-  if (findSensor()) sampleSensor();
+  sensor.begin();
+  Serial.printf("[indoor] service_start sensor=DHT11 data_pad=%u sample_interval_ms=%lu retry_interval_ms=%lu\n",
+                kDataPad, static_cast<unsigned long>(kSampleIntervalMs),
+                static_cast<unsigned long>(kRetryIntervalMs));
+  sampleSensor();
 }
 
 void indoorSensorLoop() {
   const uint32_t now = millis();
-  if (static_cast<uint32_t>(now - lastSampleAt) < kSampleIntervalMs) return;
+  const uint32_t interval = hasReading ? kSampleIntervalMs : kRetryIntervalMs;
+  if (static_cast<uint32_t>(now - lastSampleAt) < interval) return;
   lastSampleAt = now;
-  if (!sensorFound && !findSensor()) return;
   sampleSensor();
 }
 

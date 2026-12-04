@@ -1,45 +1,32 @@
-# Deskie project notes
+# Deskie OLED project notes
 
 ## Hardware and workflow
 
 - Board: ESP32-C3 Super Mini; PlatformIO environment `esp32-c3-super-mini`.
-- OLED: 128×64 SSD1306 at `0x3C`; SDA pad 5, SCL pad 6. Touch pad 3 cycles screens; pad 4 activates; long pad-4 press resets Focus.
-- BME280 wiring: sensor VIN/VCC → board pad `3.3`, GND → `G`, SDA/SDI → `5`, SCL/SCK → `6`. Share SDA/SCL with the OLED. The sensor service checks addresses `0x76` and `0x77`.
-- Flash and serial in one command: `pio run -t upload && pio device monitor --port /dev/cu.usbmodem101 --baud 115200`. Review startup and runtime logs; stop the monitor after useful evidence. Do not play the flash sound unless asked.
+- OLED: 128×64 SSD1306 at `0x3C`; SDA pad 6, SCL pad 5.
+- Indoor sensor: DHT11 data on board pad 7, powered from 3.3 V and G. Reject invalid, out-of-range, and all-zero samples; log rejected readings and keep the screen in a waiting state until a valid reading arrives.
+- Build with `pio run`. User authorizes flashing when requested. Keep upload and serial monitoring in one command, show the live output, and stop reading when logs establish success or failure rather than waiting for the monitor to exit.
 
-## Current firmware
+## Current OLED flow
 
-- Screen cycle: Eyes → 12-hour date/time with seconds → Indoor temperature/humidity → Outdoor weather → Forecast → Focus → Settings.
-- Clock uses a smaller FreeSans face; PM and seconds use the 5×7 font at the right edge; date uses the OLED's compact built-in font.
-- Focus uses a centered eye/title lockup, a small regular-weight timer, a short glitch animation on start/resume, and a monotonic deadline countdown. Navigation stays locked while Focus runs; long-press resets.
-- Eyes use an OliEyes-derived Adafruit-GFX module with 20 moods. Boot shows Eyes while time syncs; the idle animation returns after ten minutes without touch.
-- Weather shows outdoor model data, refreshes every five minutes, uses 12-hour forecast times, and displays only the location text before the first comma.
-- Indoor conditions use the optional BME280 on the OLED's shared I²C bus (SDA pad 5, SCL pad 6), sample every five minutes, and show a waiting message until a valid reading is available. The outdoor weather screen is explicitly labeled `OUTDOOR`.
-- The responsive white/aqua Preferences portal controls optional Weather, Forecast, and Focus screens, timer durations, location, auto-scroll, auto-connect, and saved Wi-Fi. Date/time and Eyes are always on. It can remove individual saved networks or clear all.
-- Wi-Fi tries saved networks first. If none connect, the local setup AP and server start; from Settings, pad 4 opens the same preferences portal. The AP is `Deskie` at `192.168.4.1`; retain the C3's 8.5 dBm TX-power setting.
-- Weather is sourced from Open-Meteo. The OLED omits provider labels; Preferences contains the attribution link required for the CC BY 4.0 data license. If no manual city is set, approximate IP geolocation is used.
-- Screen rendering is modular under `src/screens/`; `main.cpp` owns input and lifecycle, while `screen_registry.cpp` owns screen order, enablement, and refresh intervals. PlatformIO automatically compiles every `.cpp` under `src/`.
-- Saved Wi-Fi records/NVS live in `wifi_network_store.cpp`; station retry sequencing lives in `wifi_portal_connection.cpp`; AP/DNS lifecycle lives in `wifi_portal_access_point.cpp`; HTTP routes live in `wifi_portal_routes.cpp`; `wifi_portal.cpp` coordinates their lifecycle. These Wi-Fi components share a private implementation contract in `wifi_portal_internal.h`.
-- Weather data logic lives in `weather_service.cpp`; eyes logic lives in `eye_animation.cpp`; provisioning and Preferences assets are separate from display screens.
+- There are no touch inputs; screens cycle automatically. Date/time is always enabled and uses a 12-hour clock.
+- During Wi-Fi connection or time synchronization, show the animated eyes. After setup Wi-Fi connects, show `Welcome, <name>!`; after time sync, show an animated `Hi <name>!` greeting. The default name is `Friend`.
+- Cycle order: eyes, date/time, indoor, current outdoor weather, forecast, Settings. Eyes, indoor, current weather, and forecast have settings toggles; Date & Time cannot be disabled. Eye animation can be disabled and eyes still present the time-sync waiting state.
+- Standard screen duration defaults to 10 seconds and is configurable (5–120 seconds). Settings displays its QR for 5 seconds by default (3–30 configurable), while the local preferences server remains available after the QR leaves the screen.
+- Preferences include location autocomplete (suggestions after three characters), Wi-Fi reconnect, greeting name, and screen toggles. Clear all saved Wi-Fi removes credentials, disconnects the station, turns off Wi-Fi, and restarts into setup mode.
+- Pomodoro/Focus is removed from preferences and firmware sources.
+- Settings includes a firmware version and a manual GitHub `main` update check. `src/firmware_version.h` and root `version.json` must be kept in sync for releases. The page offers download and contact links when a newer version is available.
 
 ## Adding a screen
 
-1. Add one `src/screens/<name>_screen.cpp` module and implement a draw function that accepts `ScreenContext` from `screen_runtime.h`.
-2. Add a draw declaration and `ScreenId` in `screen_registry.h`, then add one `ScreenEntry` in `screen_registry.cpp` in the same display order. Keep the enum values, registry order, and Settings-last position aligned. Set its enable callback and redraw interval (`0` for event-only; otherwise milliseconds). The compile-time count check catches a missing entry.
-3. Keep module rendering in its own file. Read app or service data through existing service APIs; put new polling/network logic in a service module rather than the draw function.
-4. Build with `pio run`. No PlatformIO source list update is needed for new `.cpp` files under `src/`.
+1. Add `src/screens/<name>_screen.cpp` and draw through `ScreenContext` in `screen_runtime.h`.
+2. Add a `ScreenId`, draw declaration, and matching `ScreenEntry` in `screen_registry.cpp`. Keep Settings last and preserve the registry count assertion.
+3. Set refresh and dwell intervals in the registry. Put polling/network work in service modules, not rendering functions.
+4. PlatformIO builds `.cpp` files under `src/` automatically. Run `pio run`; flash only when authorized.
 
-## Latest internal QA and flash
+## Progress and remaining checks
 
-- Rendered 128×64 Clock, Weather, Forecast, and Focus previews using the actual Adafruit GFX font bitmaps, built-in 5×7 font, and firmware icon bitmaps. Lit-pixel bounds stayed inside the panel: Clock x3–126/y17–61, Weather x0–110/y0–52, Forecast x0–100/y0–52, Focus x30–96/y2–59.
-- Review fixes: station loss now retries saved networks and brings setup back if recovery fails; malformed/duplicate stored Wi-Fi records are compacted; IP location lookup retries after provider failure; changing the manual location clears old weather before fetching the new place; settings validate all values before applying them; forecasts request two days and map snow/freezing WMO codes correctly. The unused eye-idle NVS write was removed, and Preferences HTML now lives in `settings_page.h`.
-- Latest pushed revision is flashed on `/dev/cu.usbmodem1101`; hash verification passed. Serial confirmed station connection, weather fetch, and Eyes-to-Date/Time transition. The BME280 indoor screen/service are present, but the user reports a three-pin sensor; identify its model and replace the BME280 driver if needed before expecting indoor readings. Focus countdown and start animation still need a hands-on timing check on the physical device.
-- The Preferences page and saved screen-toggle behavior still need a phone/browser interaction check.
-
-## Follow-up
-
-- Remaining technical debt: the Wi-Fi pieces share mutable state through `wifi_portal_internal.h`, and preference persistence still sits in the coordinator. Encapsulate that state in a controller context and extract preference storage when settings expand; keep one coordinator as the owner of station/AP transition policy.
-- Touch-test Focus timing and glitch animation; verify a measured one-minute countdown against wall-clock time.
-- Verify Preferences screen toggles persist and alter the navigation cycle.
-- Calendar is not implemented. Research recommendation: connect Google Calendar through a small HTTPS OAuth backend and expose a minimal next-event response, keeping refresh tokens off the ESP32. A private iCal URL is easier to prototype but should be treated as a secret.
-- Indoor temperature/humidity needs a physical sensor such as SHTC3 or BME280.
+- Version `0.1.0` is implemented on `feature/oled-welcome-flow`. `pio run` succeeds; the image uses 41,388 bytes RAM and 1,246,305 bytes flash (95.1% of the app partition). The ESP32-C3 was flashed and serial-verified on 2026-12-05 (USB serial MAC `44:B1:76:17:9B:74`). Logs confirmed OLED ACK at `0x3C`, DHT11 `30.6 C / 64.4%`, Wi-Fi reconnect, `Friend` greeting default, time sync, location/weather fetch, Date/Time → Indoor → Weather → Forecast → Settings, and the five-second Settings QR. After QR exit, HTTP stayed up and Settings mode remained selected so the same local URL continues serving preferences. Flash and serial monitor were run together in one command; a non-PTY monitor attempt failed, then the PTY run succeeded. Completion sound played for 0.7 seconds at half system volume.
+- Last known device verification (2026-12-05, USB serial MAC `44:B1:76:17:9B:74`): OLED I2C ACK at `0x3C`; DHT11 sampled `30.9 C / 65.1%` on pad 7; Wi-Fi, time sync, weather fetch, and cycle through indoor, outdoor, forecast, and Settings QR were logged. Earlier build used 41,372 bytes RAM and 1,232,809 bytes flash (94.1% of app partition); rebuild after current changes before flashing.
+- Clear-all Wi-Fi restart is implemented with a delayed HTTP response, saved credential removal, connection-attempt cancellation, server/DNS shutdown, station disconnect, Wi-Fi radio off, and reboot into setup mode. This destructive path was not triggered during verification; verify it from the preferences page when desired. The manual update check fetches `version.json` from GitHub in the phone browser so TLS code does not consume the firmware partition headroom.
+- Technical debt: Wi-Fi portal modules share mutable state via `wifi_portal_internal.h`; the screen registry and preferences API are the extension points for additional modules. The firmware image is close to the 1,310,720-byte app partition limit, so check size when adding libraries/features.

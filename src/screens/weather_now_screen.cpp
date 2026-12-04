@@ -3,6 +3,22 @@
 #include "../icons.h"
 #include "../weather_service.h"
 
+namespace {
+void drawWeatherIcon(Adafruit_SSD1306 &display, int16_t x, int16_t y) {
+  display.drawBitmap(x, y, ICON_CLOUD_SUN, ICON_CLOUD_SUN_WIDTH,
+                     ICON_CLOUD_SUN_HEIGHT, SSD1306_WHITE);
+  if (!weatherServiceReady()) {
+    // Until conditions arrive, show a neutral cloud instead of guessing day/night.
+    display.fillRect(x + 7, y, 13, 9, SSD1306_BLACK);
+  } else if (!weatherServiceIsDay()) {
+    // Replace the sun rays with a crescent while leaving the cloud intact.
+    display.fillRect(x + 7, y, 13, 9, SSD1306_BLACK);
+    display.fillCircle(x + 13, y + 5, 4, SSD1306_WHITE);
+    display.fillCircle(x + 15, y + 3, 4, SSD1306_BLACK);
+  }
+}
+}  // namespace
+
 void drawWeatherNow(ScreenContext context) {
   Adafruit_SSD1306 &display = context.display;
   display.clearDisplay();
@@ -16,8 +32,7 @@ void drawWeatherNow(ScreenContext context) {
   display.print(location);
 
   if (!weatherServiceReady()) {
-    display.drawBitmap(1, 28, ICON_CLOUD_SUN, ICON_CLOUD_SUN_WIDTH,
-                       ICON_CLOUD_SUN_HEIGHT, SSD1306_WHITE);
+    drawWeatherIcon(display, 1, 28);
     display.setCursor(24, 23);
     display.println("Weather isn't");
     display.setCursor(24, 35);
@@ -28,8 +43,7 @@ void drawWeatherNow(ScreenContext context) {
     return;
   }
 
-  display.drawBitmap(2, 18, ICON_CLOUD_SUN, ICON_CLOUD_SUN_WIDTH,
-                     ICON_CLOUD_SUN_HEIGHT, SSD1306_WHITE);
+  drawWeatherIcon(display, 2, 18);
   display.setCursor(25, 17);
   display.print(weatherServiceDescription());
   char temperature[8];

@@ -10,7 +10,6 @@ enum ScreenId : uint8_t {
   kIndoorScreen,
   kWeatherNowScreen,
   kForecastScreen,
-  kFocusScreen,
   kSettingsScreen,
 };
 
@@ -19,13 +18,13 @@ struct ScreenEntry {
   void (*draw)(ScreenContext context);
   bool (*enabled)();
   uint32_t refreshIntervalMs;
+  uint32_t dwellIntervalMs;
 };
 
 void drawDateTime(ScreenContext context);
 void drawIndoor(ScreenContext context);
 void drawWeatherNow(ScreenContext context);
 void drawForecast(ScreenContext context);
-void drawFocus(ScreenContext context);
 void drawSettings(ScreenContext context);
 uint8_t screenRegistryCount();
 const ScreenEntry &screenRegistryAt(uint8_t index);
