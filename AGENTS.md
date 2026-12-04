@@ -31,7 +31,7 @@
 
 - Rendered 128×64 Clock, Weather, Forecast, and Focus previews using the actual Adafruit GFX font bitmaps, built-in 5×7 font, and firmware icon bitmaps. Lit-pixel bounds stayed inside the panel: Clock x3–126/y17–61, Weather x0–110/y0–52, Forecast x0–100/y0–52, Focus x30–96/y2–59.
 - Review fixes: station loss now retries saved networks and brings setup back if recovery fails; malformed/duplicate stored Wi-Fi records are compacted; IP location lookup retries after provider failure; changing the manual location clears old weather before fetching the new place; settings validate all values before applying them; forecasts request two days and map snow/freezing WMO codes correctly. The unused eye-idle NVS write was removed, and Preferences HTML now lives in `settings_page.h`.
-- Screen rendering, saved-network storage, retry, AP/DNS, and route modules compile together. The latest device flash is pending: PlatformIO no longer sees the ESP32 serial device (`/dev/cu.usbmodem101`); it only detected `/dev/cu.JabraElite3`, and that upload failed without changing the firmware. The previous flash confirmed Wi-Fi, geolocation, weather, and the Eyes-to-clock transition. Focus countdown and start animation still need a hands-on timing check on the physical device.
+- Screen rendering, saved-network storage, retry, AP/DNS, and route modules compile and are flashed. Upload hash verification passed on `/dev/cu.usbmodem1101`; serial showed the station connected, setup AP and HTTP server active, and touch navigation reaching Forecast. Focus countdown and start animation still need a hands-on timing check on the physical device.
 - The Preferences page and saved screen-toggle behavior still need a phone/browser interaction check.
 
 ## Follow-up
