@@ -30,3 +30,13 @@
 - Last known device verification (2026-12-05, USB serial MAC `44:B1:76:17:9B:74`): OLED I2C ACK at `0x3C`; DHT11 sampled `30.9 C / 65.1%` on pad 7; Wi-Fi, time sync, weather fetch, and cycle through indoor, outdoor, forecast, and Settings QR were logged. Earlier build used 41,372 bytes RAM and 1,232,809 bytes flash (94.1% of app partition); rebuild after current changes before flashing.
 - Clear-all Wi-Fi restart is implemented with a delayed HTTP response, saved credential removal, connection-attempt cancellation, server/DNS shutdown, station disconnect, Wi-Fi radio off, and reboot into setup mode. This destructive path was not triggered during verification; verify it from the preferences page when desired. The manual update check fetches `version.json` from GitHub in the phone browser so TLS code does not consume the firmware partition headroom.
 - Technical debt: Wi-Fi portal modules share mutable state via `wifi_portal_internal.h`; the screen registry and preferences API are the extension points for additional modules. The firmware image is close to the 1,310,720-byte app partition limit, so check size when adding libraries/features.
+
+
+## BLE clicker
+
+- Standalone BLE HID clicker firmware lives in `clicker/`; it supports ESP32-C3 Super Mini and classic ESP32 Dev Module profiles. Both use PlatformIO Espressif 32 6.12.0 / Arduino Core 2.0.17, the C3 BLE Keyboard fork, and NimBLE-Arduino 1.4.2.
+- Button: GPIO4 to GND with `INPUT_PULLUP`. One click sends Right Arrow; a second press within 350 ms sends Left Arrow; holding for five seconds clears BLE bonds and restarts pairing. BLE name: `Deskie Clicker`.
+- Per-target LED: C3 Super Mini uses GPIO8 active-low; classic ESP32 Dev Module (ESP32-D0WD-V3) uses GPIO2 active-high. LED wiring/polarity can vary by clone.
+- Build C3: `pio run -d clicker -e esp32-c3-super-mini-clicker`. Build classic ESP32: `pio run -d clicker -e esp32dev-clicker`. Keep upload and serial monitoring on one command line; select the currently detected port.
+- Verified on 2026-12-14 with classic ESP32-D0WD-V3, USB serial MAC `1c:c3:ab:a2:27:c0`: standard ESP32 profile built and flashed; upload hash passed; serial confirmed BLE HID initialized and advertising. It had not paired yet (`connected=no`), and no GPIO button event was captured. Pair and verify single-click, double-click, five-second bond clearing, reconnect, and LED cadence. The C3 profile is retained for the original Super Mini board.
+- Technical debt: verify GPIO4 press/release and HID reports on each board profile, and confirm the classic board's GPIO2 LED polarity against its exact clone.
